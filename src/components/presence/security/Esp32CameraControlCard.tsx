@@ -72,7 +72,7 @@ export function Esp32CameraControlCard({
     ? Date.now() - new Date(telemetry.updated_at).getTime() > 4000
     : false;
   const isStale = Boolean(telemetry?.is_stale) || isTelemetryTimeStale;
-  const effectiveLive = isCameraLive || Boolean(telemetry?.is_live);
+  const effectiveLive = isCameraLive && streamState !== "error";
   const failureReason = telemetry?.current_failure_reason || null;
   const attempts = telemetry?.recovery_attempt_count ?? 0;
   const consecutiveFailures = telemetry?.consecutive_failures ?? 0;

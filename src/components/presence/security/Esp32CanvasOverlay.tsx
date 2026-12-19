@@ -175,7 +175,7 @@ export function Esp32CanvasOverlay({
   })();
 
   const facesToRender: DetectedFaceItem[] =
-    (!isLive || isStale)
+    (!isLive || isStale || streamStatus === "error")
       ? []
       : detectedFaces && detectedFaces.length > 0
         ? detectedFaces
