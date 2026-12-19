@@ -73,16 +73,22 @@ export function Esp32CanvasOverlay({
   const imgRef = useRef<HTMLImageElement>(null);
   const [streamStatus, setStreamStatus] = useState<StreamStatus>("idle");
   const [retryKey, setRetryKey] = useState(0);
+  const [streamToken, setStreamToken] = useState<string | null>(null);
   const lastStatusRef = useRef<StreamStatus>("idle");
 
   // Relay video through Vision Gateway to avoid ESP32-CAM single-client contention.
   // Direct camera port 81 streams are intercepted and redirected to the gateway relay.
-  const resolvedStreamUrl =
+  const baseStreamUrl =
     streamUrl === null
       ? null
       : streamUrl && !streamUrl.includes(":81/stream")
         ? streamUrl
         : GATEWAY_VIDEO_FEED_URL;
+
+  const resolvedStreamUrl =
+    baseStreamUrl === GATEWAY_VIDEO_FEED_URL && streamToken
+      ? `${baseStreamUrl}?token=${encodeURIComponent(streamToken)}`
+      : baseStreamUrl;
 
   const updateStatus = useCallback(
     (newStatus: StreamStatus) => {
@@ -95,6 +101,51 @@ export function Esp32CanvasOverlay({
     },
     [onStreamStatusChange],
   );
+
+  // Fetch & auto-renew short-lived signed stream token every 4 minutes (5-min server TTL).
+  useEffect(() => {
+    if (!isLive || baseStreamUrl !== GATEWAY_VIDEO_FEED_URL) return;
+    let cancelled = false;
+    let inFlight = false;
+
+    const fetchStreamToken = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      try {
+        const { supabase } = await import("@/integrations/supabase/client");
+        const { data } = await supabase.auth.getSession();
+        const accessToken = data.session?.access_token;
+        if (!accessToken) return;
+
+        const resp = await fetch("/api/camera/stream-token?camera_id=ESP32-CAM-01-NORTH", {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          cache: "no-store",
+        });
+        if (!resp.ok) {
+          if (!cancelled && (resp.status === 401 || resp.status === 403)) {
+            setStreamToken(null);
+            updateStatus("error");
+          }
+          return;
+        }
+        const json = (await resp.json()) as { token?: string };
+        if (!cancelled && json.token) {
+          setStreamToken(json.token);
+        }
+      } catch {
+        // Keep existing state safely on transient network error
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void fetchStreamToken();
+    const renewalTimer = setInterval(() => void fetchStreamToken(), 4 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(renewalTimer);
+    };
+  }, [isLive, baseStreamUrl, updateStatus]);
 
   // Continuous frame monitoring: polls naturalWidth/naturalHeight without giving up after timeout
   useEffect(() => {
