@@ -258,7 +258,7 @@ export function Esp32CanvasOverlay({
         ctx.fillText("Stream Error · Connection refused", 16, 32);
         ctx.fillStyle = "#888888";
         ctx.font = "11px 'Plus Jakarta Sans', sans-serif";
-        ctx.fillText(`Could not reach ${streamUrl} on port 81`, 16, 56);
+        ctx.fillText("Camera video stream unavailable", 16, 56);
       } else if (streamStatus === "timeout") {
         ctx.fillStyle = "#F59E0B";
         ctx.font = "bold 13px 'JetBrains Mono', monospace";
