@@ -209,7 +209,7 @@ describe("Phase 5: Vision Gateway & Security Telemetry Integration", () => {
       );
       const img = screen.getByAltText("ESP32-CAM live stream") as HTMLImageElement;
       expect(img).toBeDefined();
-      expect(img.src).toBe("http://localhost:8001/video_feed");
+      expect(img.src).toContain("/api/camera/video-feed");
       expect(screen.getByText("CONNECTING…")).toBeDefined();
     });
 

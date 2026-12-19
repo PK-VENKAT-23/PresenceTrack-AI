@@ -16,7 +16,18 @@ async function requireSecurityOrAdmin(supabase: SupabaseClient<Database>, userId
 function getGatewayConfig() {
   const gatewayUrl = (process.env["VISION_GATEWAY_URL"] || "http://localhost:8001").replace(/\/+$/, "");
   const deviceKey = process.env["ESP32_DEVICE_KEY"] || "";
-  return { gatewayUrl, deviceKey };
+  const gatewayProxySecret = process.env["GATEWAY_PROXY_SECRET"] || "";
+  return { gatewayUrl, deviceKey, gatewayProxySecret };
+}
+
+function gatewayAuthHeaders(deviceKey: string, gatewayProxySecret: string): Record<string, string> {
+  if (!gatewayProxySecret && process.env["NODE_ENV"] === "production") {
+    throw new Error("GATEWAY_PROXY_SECRET is required in production");
+  }
+  return {
+    ...(deviceKey ? { "x-device-key": deviceKey } : {}),
+    ...(gatewayProxySecret ? { "x-gateway-secret": gatewayProxySecret } : {}),
+  };
 }
 
 export interface CameraDiagnosticCheckItem {
@@ -116,14 +127,14 @@ export const refreshCameraStream = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     await requireSecurityOrAdmin(context.supabase, context.userId);
-    const { gatewayUrl, deviceKey } = getGatewayConfig();
+    const { gatewayUrl, deviceKey, gatewayProxySecret } = getGatewayConfig();
 
     try {
       const resp = await fetch(`${gatewayUrl}/camera/reconnect?force=${data.force ? "true" : "false"}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(deviceKey ? { "x-device-key": deviceKey } : {}),
+          ...gatewayAuthHeaders(deviceKey, gatewayProxySecret),
         },
       });
 
@@ -190,14 +201,14 @@ export const runCameraDiagnostics = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     await requireSecurityOrAdmin(context.supabase, context.userId);
-    const { gatewayUrl, deviceKey } = getGatewayConfig();
+    const { gatewayUrl, deviceKey, gatewayProxySecret } = getGatewayConfig();
 
     try {
       const resp = await fetch(`${gatewayUrl}/camera/diagnostics/run`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(deviceKey ? { "x-device-key": deviceKey } : {}),
+          ...gatewayAuthHeaders(deviceKey, gatewayProxySecret),
         },
       });
 
@@ -324,14 +335,14 @@ export const rebootCameraStream = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
     await requireSecurityOrAdmin(context.supabase, context.userId);
-    const { gatewayUrl, deviceKey } = getGatewayConfig();
+    const { gatewayUrl, deviceKey, gatewayProxySecret } = getGatewayConfig();
 
     try {
       const resp = await fetch(`${gatewayUrl}/camera/reboot`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(deviceKey ? { "x-device-key": deviceKey } : {}),
+          ...gatewayAuthHeaders(deviceKey, gatewayProxySecret),
         },
       });
 

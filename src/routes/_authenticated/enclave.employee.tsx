@@ -20,6 +20,7 @@ import {
 import { useRealtimeRefresh } from "@/hooks/use-realtime";
 import { DwellTimeGauge } from "@/components/presence/employee/DwellTimeGauge";
 import { PersonalTimeline } from "@/components/presence/employee/PersonalTimeline";
+import { PersonalReportSection } from "@/components/presence/employee/PersonalReportSection";
 import { PersonalTransitLog } from "@/components/presence/employee/PersonalTransitLog";
 import { ConsentVault } from "@/components/presence/employee/ConsentVault";
 import { MonthlyAttendanceCalendar } from "@/components/presence/employee/MonthlyAttendanceCalendar";
@@ -272,6 +273,12 @@ function EmployeeConsole({ profile }: { profile: EnterpriseUser }) {
         <h3 className="mb-3 text-sm font-semibold text-umbra">Working-hours horizon</h3>
         <PersonalTimeline transits={todays} oshCompliant={dwell?.osh_compliance_flag ?? true} />
       </div>
+
+      <PersonalReportSection
+        employeeName={currentProfile.name}
+        badgeId={currentProfile.badge_id}
+        transits={transits}
+      />
 
       <MonthlyAttendanceCalendar employeeId={currentProfile.id} />
 

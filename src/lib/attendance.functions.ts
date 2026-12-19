@@ -467,3 +467,93 @@ export const getAttendanceAnomalies = createServerFn({ method: "POST" })
 
     return { success: true, anomalies: anomalies ?? [] };
   });
+
+const PersonalReportRangeSchema = z.object({
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+
+/** Server-authenticated historical transit query for PersonalReportSection (paginated, no 50-row cap). */
+export const getMyPersonalReportTransits = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) => PersonalReportRangeSchema.parse(data))
+  .handler(async ({ data, context }) => {
+    const { supabase } = context;
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new Error("Not authenticated");
+    const profile = await getCallerEnterpriseProfile(supabase, user.id);
+    if (!profile) {
+      throw new Error("Enterprise profile not found for authenticated user");
+    }
+
+    const startIso = `${data.startDate}T00:00:00+05:30`;
+    const endIso = `${data.endDate}T23:59:59.999+05:30`;
+    const pageSize = 1000;
+    const allRows: { timestamp: string; zone_to: string; direction: string }[] = [];
+    let from = 0;
+
+    while (true) {
+      const { data: chunk, error } = await supabase
+        .from("passive_transits")
+        .select("timestamp, zone_to, direction")
+        .eq("user_id", profile.id)
+        .gte("timestamp", startIso)
+        .lte("timestamp", endIso)
+        .order("timestamp", { ascending: true })
+        .range(from, from + pageSize - 1);
+
+      if (error) throw error;
+      if (!chunk || chunk.length === 0) break;
+      allRows.push(...chunk);
+      if (chunk.length < pageSize) break;
+      from += pageSize;
+    }
+
+    return allRows;
+  });
+
+/** Server-authenticated HR workforce report transit query (paginated, Asia/Kolkata boundaries). */
+export const getHrWorkforceReportTransits = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) => PersonalReportRangeSchema.parse(data))
+  .handler(async ({ data, context }) => {
+    const { supabase } = context;
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new Error("Not authenticated");
+
+    const { data: isHrOrAdmin } = await supabase.rpc("has_any_role", {
+      _user_id: user.id,
+      _roles: ["hr_ops", "super_admin"],
+    });
+    if (!isHrOrAdmin) {
+      throw new Error("Unauthorized: HR Ops or Super Admin role required");
+    }
+
+    const startIso = `${data.startDate}T00:00:00+05:30`;
+    const endIso = `${data.endDate}T23:59:59.999+05:30`;
+    const pageSize = 1000;
+    const allRows: { user_id: string; timestamp: string; zone_to: string; direction: string }[] = [];
+    let from = 0;
+
+    while (true) {
+      const { data: chunk, error } = await supabase
+        .from("passive_transits")
+        .select("user_id, timestamp, zone_to, direction")
+        .gte("timestamp", startIso)
+        .lte("timestamp", endIso)
+        .order("timestamp", { ascending: true })
+        .range(from, from + pageSize - 1);
+
+      if (error) throw error;
+      if (!chunk || chunk.length === 0) break;
+      allRows.push(...chunk);
+      if (chunk.length < pageSize) break;
+      from += pageSize;
+    }
+
+    return allRows;
+  });

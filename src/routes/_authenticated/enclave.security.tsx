@@ -82,23 +82,57 @@ function SecurityEnclave() {
   return (
     <div className="space-y-6">
       <div className="glass-card flex flex-wrap items-center justify-between gap-3 p-4">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-2">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-3">
             <span
-              className={`h-3 w-3 rounded-full ${online ? "animate-pulse bg-success" : "bg-warning"}`}
+              className={`h-3 w-3 rounded-full ${isCameraLive ? "bg-success" : "bg-warning"}`}
             />
             <span className="text-sm font-semibold text-umbra">
-              {online}/{nodes.length} ESP32-CAM NODES ONLINE
+              {isCameraLive ? "1 / 1 Installed Camera Operational" : "0 / 1 Installed Camera Operational"}
+            </span>
+            <span className="font-mono text-xs text-sage">
+              FPS: {telemetry?.actual_fps ?? nodes[0]?.fps ?? 15}
             </span>
           </div>
-          <div className="font-mono text-sm text-sage">
-            Live telemetry stream | FPS: {nodes[0]?.fps ?? 15}
-          </div>
+          <p className="text-xs text-sage">
+            {isCameraLive
+              ? "North Entrance camera is operating normally."
+              : isStale
+                ? "North Entrance camera stream is stale. Monitoring may be affected."
+                : "The North Entrance camera is temporarily unavailable. Monitoring may be affected."}
+          </p>
         </div>
         <button type="button" onClick={() => setShowConfig(true)} className="glass-btn">
           <Settings className="h-4 w-4" /> Configure IP nodes
         </button>
       </div>
+
+      <section aria-label="Camera Infrastructure Summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="stat-card">
+          <div className="stat-card-label">Installed Cameras</div>
+          <div className="stat-card-value">1</div>
+          <div className="text-xs text-sage">ESP32-CAM-01-NORTH (North Entrance)</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-card-label">Operational Cameras</div>
+          <div className="stat-card-value text-emerald-700">{isCameraLive ? 1 : 0}</div>
+          <div className="text-xs text-sage">
+            {isCameraLive ? "Live stream healthy" : "Not currently streaming"}
+          </div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-card-label">Requires Attention</div>
+          <div className="stat-card-value">{isCameraLive ? 0 : 1}</div>
+          <div className="text-xs text-sage">
+            {isCameraLive ? "No active camera faults" : "Check power or Wi-Fi connection"}
+          </div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-card-label">Standby Expansion Slots</div>
+          <div className="stat-card-value">{Math.max(0, nodes.length - 1)}</div>
+          <div className="text-xs text-sage">SOUTH, EAST, SKY (Standby – Expansion Slot)</div>
+        </div>
+      </section>
 
       <div className="glass-card">
         <Esp32StreamGrid

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import asyncio
 import base64
 import hmac
+import os
 import logging
 import threading
 import time
@@ -18,7 +19,7 @@ from typing import Any, Dict, List, Optional, Union
 import urllib.error
 import urllib.request
 import cv2
-from fastapi import FastAPI, HTTPException, status, Header
+from fastapi import Depends, FastAPI, HTTPException, status, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -1130,7 +1131,21 @@ def camera_status():
     return status
 
 
-@app.get("/camera/diagnostics", response_model=CameraDiagnosticsResponse, tags=["Diagnostics"])
+def require_gateway_proxy_secret(
+    x_gateway_secret: Optional[str] = Header(None, alias="x-gateway-secret"),
+):
+    """Enforce GATEWAY_PROXY_SECRET when configured (or in production) via constant-time comparison."""
+    expected = os.getenv("GATEWAY_PROXY_SECRET", "").strip()
+    is_prod = os.getenv("ENVIRONMENT", "").lower() == "production"
+    if not expected:
+        if is_prod:
+            raise HTTPException(status_code=500, detail="GATEWAY_PROXY_SECRET not configured")
+        return
+    if not x_gateway_secret or not hmac.compare_digest(x_gateway_secret, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing gateway proxy secret")
+
+
+@app.get("/camera/diagnostics", response_model=CameraDiagnosticsResponse, tags=["Diagnostics"], dependencies=[Depends(require_gateway_proxy_secret)])
 def get_camera_diagnostics():
     """
     Returns latest structured camera health diagnostic evaluation
@@ -1143,7 +1158,7 @@ def get_camera_diagnostics():
     )
 
 
-@app.post("/camera/diagnostics/run", tags=["Diagnostics"])
+@app.post("/camera/diagnostics/run", tags=["Diagnostics"], dependencies=[Depends(require_gateway_proxy_secret)])
 def run_camera_diagnostics(
     x_device_key: Optional[str] = Header(None, alias="x-device-key"),
 ):
@@ -1162,7 +1177,7 @@ def run_camera_diagnostics(
     }
 
 
-@app.post("/camera/reconnect", response_model=CameraReconnectResponse, tags=["Camera Control"])
+@app.post("/camera/reconnect", response_model=CameraReconnectResponse, tags=["Camera Control"], dependencies=[Depends(require_gateway_proxy_secret)])
 def camera_reconnect(
     force: bool = False,
     x_device_key: Optional[str] = Header(None, alias="x-device-key"),
@@ -1217,7 +1232,7 @@ def camera_reconnect(
         )
 
 
-@app.post("/camera/reboot", tags=["Camera Control"])
+@app.post("/camera/reboot", tags=["Camera Control"], dependencies=[Depends(require_gateway_proxy_secret)])
 def camera_reboot(
     x_device_key: Optional[str] = Header(None, alias="x-device-key"),
 ):
@@ -1417,7 +1432,7 @@ async def generate_mjpeg_stream(
         logger.warning("Error in /video_feed stream generator: %s", exc)
 
 
-@app.get("/video_feed", tags=["Video Relay"])
+@app.get("/video_feed", tags=["Video Relay"], dependencies=[Depends(require_gateway_proxy_secret)])
 async def video_feed(max_frames: Optional[int] = None):
     """
     MJPEG video relay endpoint for browser consumption.

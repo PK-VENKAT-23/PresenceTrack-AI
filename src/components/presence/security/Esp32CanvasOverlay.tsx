@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { cn } from "@/lib/utils";
 
-export const GATEWAY_VIDEO_FEED_URL = "http://localhost:8001/video_feed";
+export const GATEWAY_VIDEO_FEED_URL = "/api/camera/video-feed";
 
 type StreamStatus = "idle" | "connecting" | "active" | "error" | "timeout";
 

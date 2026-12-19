@@ -14,6 +14,7 @@ import { ZoneOccupancyGrid } from "@/components/presence/hr/ZoneOccupancyGrid";
 import { TeamPresenceGantt, type TeamMember } from "@/components/presence/hr/TeamPresenceGantt";
 import { OshComplianceCard } from "@/components/presence/hr/OshComplianceCard";
 import { WorkforceAttendanceTable } from "@/components/presence/hr/WorkforceAttendanceTable";
+import { HrWorkforceReportSection } from "@/components/presence/hr/HrWorkforceReportSection";
 import { playClick } from "@/lib/sound-engine";
 
 export const Route = createFileRoute("/_authenticated/enclave/hr")({
@@ -169,6 +170,8 @@ function HrEnclave() {
           <div className="text-xs text-sage">Based on today&apos;s verified records</div>
         </div>
       </section>
+
+      <HrWorkforceReportSection people={people} />
 
       <ZoneOccupancyGrid
         workspaceCount={workspaceCount}

@@ -180,16 +180,18 @@ function AdminEnclave() {
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="stat-card">
-              <div className="stat-card-label">Total employees</div>
+              <div className="stat-card-label">Total registered employees</div>
               <div className="stat-card-value">{people.length}</div>
-              <div className="text-xs text-sage">Registered in directory</div>
+              <div className="text-xs text-sage">
+                {people.filter((p) => p.is_active).length} active in directory
+              </div>
             </div>
             <div className="stat-card">
               <div className="stat-card-label">Installed camera</div>
               <div className="stat-card-value">
                 {isCameraLive ? "NORTH · LIVE" : "NORTH · OFFLINE"}
               </div>
-              <div className="text-xs text-sage">1 installed · 3 standby slots</div>
+              <div className="text-xs text-sage">1 installed · 3 standby expansion slots</div>
             </div>
             <div className="stat-card">
               <div className="stat-card-label">Pending erasure requests</div>
@@ -202,6 +204,43 @@ function AdminEnclave() {
               <div className="text-xs text-sage">
                 {verifiedPct === null ? "No blocks yet" : `${verifiedPct}% verified`}
               </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="glass-card space-y-3 p-5">
+              <h3 className="text-sm font-semibold text-umbra">System Health</h3>
+              <div className="space-y-2 text-xs">
+                <Row
+                  label="Frontend & Auth"
+                  value={user?.id ? "Available (Authenticated)" : "Unavailable"}
+                />
+                <Row
+                  label="Database (Supabase)"
+                  value={
+                    Array.isArray(people) && Array.isArray(blocks)
+                      ? "Connected"
+                      : "Status unavailable"
+                  }
+                />
+                <Row
+                  label="Vision Gateway & NORTH Camera"
+                  value={isCameraLive ? "Connected & Live" : "Status unavailable / Disconnected"}
+                />
+              </div>
+            </div>
+            <div className="glass-card space-y-3 p-5">
+              <h3 className="text-sm font-semibold text-umbra">Administrative Insights</h3>
+              <ul className="space-y-2 text-xs text-sage">
+                <li>• Three camera locations (SOUTH, EAST, SKY) are reserved for future expansion.</li>
+                {!isCameraLive && (
+                  <li>• North Entrance camera is currently offline or disconnected.</li>
+                )}
+                {requests.length > 0 && (
+                  <li>• {requests.length} DPDP erasure request(s) awaiting administrative review.</li>
+                )}
+                <li>• Automatic biometric attendance remains disabled per DPDP safety policy.</li>
+              </ul>
             </div>
           </div>
         </div>

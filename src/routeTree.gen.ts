@@ -21,6 +21,7 @@ import { Route as AuthenticatedEnclaveAdminRouteImport } from './routes/_authent
 import { Route as AuthenticatedEnclaveEmployeeRouteImport } from './routes/_authenticated/enclave.employee'
 import { Route as AuthenticatedEnclaveHrRouteImport } from './routes/_authenticated/enclave.hr'
 import { Route as AuthenticatedEnclaveSecurityRouteImport } from './routes/_authenticated/enclave.security'
+import { Route as ApiCameraVideoFeedRouteImport } from './routes/api/camera/video-feed'
 import { Route as ApiPublicEsp32BoundaryTransitRouteImport } from './routes/api/public/esp32/boundary-transit'
 import { Route as ApiPublicEsp32EnrolledTemplatesRouteImport } from './routes/api/public/esp32/enrolled-templates'
 import { Route as ApiPublicEsp32RegisterNodeRouteImport } from './routes/api/public/esp32/register-node'
@@ -89,6 +90,11 @@ const AuthenticatedEnclaveSecurityRoute =
     path: '/security',
     getParentRoute: () => AuthenticatedEnclaveRoute,
   } as any)
+const ApiCameraVideoFeedRoute = ApiCameraVideoFeedRouteImport.update({
+  id: '/api/camera/video-feed',
+  path: '/api/camera/video-feed',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicEsp32BoundaryTransitRoute =
   ApiPublicEsp32BoundaryTransitRouteImport.update({
     id: '/api/public/esp32/boundary-transit',
@@ -124,6 +130,7 @@ export interface FileRoutesByFullPath {
   '/enclave/employee': typeof AuthenticatedEnclaveEmployeeRoute
   '/enclave/hr': typeof AuthenticatedEnclaveHrRoute
   '/enclave/security': typeof AuthenticatedEnclaveSecurityRoute
+  '/api/camera/video-feed': typeof ApiCameraVideoFeedRoute
   '/enclave/': typeof AuthenticatedEnclaveIndexRoute
   '/api/public/esp32/boundary-transit': typeof ApiPublicEsp32BoundaryTransitRoute
   '/api/public/esp32/enrolled-templates': typeof ApiPublicEsp32EnrolledTemplatesRoute
@@ -140,6 +147,7 @@ export interface FileRoutesByTo {
   '/enclave/employee': typeof AuthenticatedEnclaveEmployeeRoute
   '/enclave/hr': typeof AuthenticatedEnclaveHrRoute
   '/enclave/security': typeof AuthenticatedEnclaveSecurityRoute
+  '/api/camera/video-feed': typeof ApiCameraVideoFeedRoute
   '/enclave': typeof AuthenticatedEnclaveIndexRoute
   '/api/public/esp32/boundary-transit': typeof ApiPublicEsp32BoundaryTransitRoute
   '/api/public/esp32/enrolled-templates': typeof ApiPublicEsp32EnrolledTemplatesRoute
@@ -159,6 +167,7 @@ export interface FileRoutesById {
   '/_authenticated/enclave/employee': typeof AuthenticatedEnclaveEmployeeRoute
   '/_authenticated/enclave/hr': typeof AuthenticatedEnclaveHrRoute
   '/_authenticated/enclave/security': typeof AuthenticatedEnclaveSecurityRoute
+  '/api/camera/video-feed': typeof ApiCameraVideoFeedRoute
   '/_authenticated/enclave/': typeof AuthenticatedEnclaveIndexRoute
   '/api/public/esp32/boundary-transit': typeof ApiPublicEsp32BoundaryTransitRoute
   '/api/public/esp32/enrolled-templates': typeof ApiPublicEsp32EnrolledTemplatesRoute
@@ -178,6 +187,7 @@ export interface FileRouteTypes {
     | '/enclave/employee'
     | '/enclave/hr'
     | '/enclave/security'
+    | '/api/camera/video-feed'
     | '/enclave/'
     | '/api/public/esp32/boundary-transit'
     | '/api/public/esp32/enrolled-templates'
@@ -194,6 +204,7 @@ export interface FileRouteTypes {
     | '/enclave/employee'
     | '/enclave/hr'
     | '/enclave/security'
+    | '/api/camera/video-feed'
     | '/enclave'
     | '/api/public/esp32/boundary-transit'
     | '/api/public/esp32/enrolled-templates'
@@ -212,6 +223,7 @@ export interface FileRouteTypes {
     | '/_authenticated/enclave/employee'
     | '/_authenticated/enclave/hr'
     | '/_authenticated/enclave/security'
+    | '/api/camera/video-feed'
     | '/_authenticated/enclave/'
     | '/api/public/esp32/boundary-transit'
     | '/api/public/esp32/enrolled-templates'
@@ -226,6 +238,7 @@ export interface RootRouteChildren {
   RecoveryRoute: typeof RecoveryRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   UnauthorizedRoute: typeof UnauthorizedRoute
+  ApiCameraVideoFeedRoute: typeof ApiCameraVideoFeedRoute
   ApiPublicEsp32BoundaryTransitRoute: typeof ApiPublicEsp32BoundaryTransitRoute
   ApiPublicEsp32EnrolledTemplatesRoute: typeof ApiPublicEsp32EnrolledTemplatesRoute
   ApiPublicEsp32RegisterNodeRoute: typeof ApiPublicEsp32RegisterNodeRoute
@@ -318,6 +331,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedEnclaveSecurityRouteImport
       parentRoute: typeof AuthenticatedEnclaveRoute
     }
+    '/api/camera/video-feed': {
+      id: '/api/camera/video-feed'
+      path: '/api/camera/video-feed'
+      fullPath: '/api/camera/video-feed'
+      preLoaderRoute: typeof ApiCameraVideoFeedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/esp32/boundary-transit': {
       id: '/api/public/esp32/boundary-transit'
       path: '/api/public/esp32/boundary-transit'
@@ -386,6 +406,7 @@ const rootRouteChildren: RootRouteChildren = {
   RecoveryRoute: RecoveryRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   UnauthorizedRoute: UnauthorizedRoute,
+  ApiCameraVideoFeedRoute: ApiCameraVideoFeedRoute,
   ApiPublicEsp32BoundaryTransitRoute: ApiPublicEsp32BoundaryTransitRoute,
   ApiPublicEsp32EnrolledTemplatesRoute: ApiPublicEsp32EnrolledTemplatesRoute,
   ApiPublicEsp32RegisterNodeRoute: ApiPublicEsp32RegisterNodeRoute,
