@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { PassiveTransit } from "@/lib/ambient";
+import { calculateZonePresence } from "@/lib/zone-presence";
 import { cn } from "@/lib/utils";
 
 interface PersonalTimelineProps {
@@ -254,6 +255,62 @@ export function PersonalTimeline({ transits, oshCompliant }: PersonalTimelinePro
           Upcoming
         </span>
       </div>
+
+      {(() => {
+        const sorted = [...transits]
+          .filter((t) => toIstDateKey(new Date(t.timestamp)) === selectedDate)
+          .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+        if (sorted.length === 0) return null;
+        const events = sorted.map((t, i) => ({
+          eventId: `pt-${i}-${t.timestamp}`,
+          employeeId: "self",
+          eventType: "ZONE_ENTER",
+          zoneTo: t.zone_to,
+          timestamp: t.timestamp,
+        }));
+        const presence = calculateZonePresence(events, { timezone: "Asia/Kolkata" });
+        const summary = presence.dailySummaries[0];
+        if (!summary || summary.zones.length === 0) return null;
+        return (
+          <div className="rounded-lg border border-border bg-card/60 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-sage">
+              <span className="font-semibold text-umbra">Zone-Wise Evidence Summary (Asia/Kolkata)</span>
+              <span className="font-mono">
+                First: {summary.firstObserved ? formatIstTime(summary.firstObserved) : "—"} · Last:{" "}
+                {summary.lastObserved ? formatIstTime(summary.lastObserved) : "—"}
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="text-[10px] uppercase text-muted-foreground border-b border-border/50">
+                  <tr>
+                    <th className="py-1 pr-3">Zone</th>
+                    <th className="py-1 pr-3 text-right">Verified</th>
+                    <th className="py-1 pr-3 text-right">Open</th>
+                    <th className="py-1 text-right">Uncertain</th>
+                  </tr>
+                </thead>
+                <tbody className="font-mono text-[11px]">
+                  {presence.zoneTotals.map((z) => (
+                    <tr key={z.zone} className="border-b border-border/30 last:border-0">
+                      <td className="py-1 pr-3 font-sans text-umbra">{z.zone.replace(/_/g, " ")}</td>
+                      <td className="py-1 pr-3 text-right text-emerald-700">
+                        {z.completedVisits > 0 ? `${z.verifiedDurationMinutes}m (${z.completedVisits})` : "—"}
+                      </td>
+                      <td className="py-1 pr-3 text-right text-amber-700">
+                        {z.openVisits > 0 ? `${z.openVisits} open` : "—"}
+                      </td>
+                      <td className="py-1 text-right text-rose-700">
+                        {z.uncertainVisits > 0 ? `${z.uncertainVisits}` : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

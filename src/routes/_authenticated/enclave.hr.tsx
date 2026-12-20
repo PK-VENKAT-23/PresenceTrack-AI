@@ -1,5 +1,5 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useState } from "react";
 import { AlertTriangle, Download } from "lucide-react";
@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { APP_CONFIG, todayIST, ZONE_LABELS, ZONES } from "@/lib/ambient";
 import { canAccessEnclave, enclavePathFor } from "@/lib/enclaves";
 import { personnelQuery, teamDwellQuery, todayTransitsQuery } from "@/lib/queries";
+import { getHrWorkforceReportTransits } from "@/lib/attendance.functions";
 import { exportPresenceCsv } from "@/lib/presence.functions";
 import { downloadText } from "@/lib/download";
 import { useRealtimeRefresh } from "@/hooks/use-realtime";
@@ -63,6 +64,11 @@ function HrEnclave() {
   const { data: dwell } = useSuspenseQuery(teamDwellQuery());
   const { data: transits } = useSuspenseQuery(todayTransitsQuery());
   const [date, setDate] = useState(todayIST());
+  const { data: hrEvidenceRows = [] } = useQuery({
+    queryKey: ["hr", "zone-evidence", date],
+    queryFn: () => getHrWorkforceReportTransits({ data: { startDate: date, endDate: date } }),
+    staleTime: 30_000,
+  });
   const [exporting, setExporting] = useState(false);
   const exportCsv = useServerFn(exportPresenceCsv);
 
@@ -178,6 +184,15 @@ function HrEnclave() {
         commonCount={commonCount}
         enrolled={people.length}
         peakIngress={peak}
+        evidenceTransits={hrEvidenceRows.map((t, idx) => ({
+          eventId: `${t.user_id}-${t.timestamp}-${idx}`,
+          employeeId: t.user_id,
+          cameraId: null,
+          eventType: t.direction,
+          zoneFrom: null,
+          zoneTo: t.zone_to,
+          timestamp: t.timestamp,
+        }))}
       />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
