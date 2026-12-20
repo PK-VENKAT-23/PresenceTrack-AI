@@ -61,7 +61,10 @@ from main import (
 
 @pytest.fixture
 def client():
-    with TestClient(app) as test_client:
+    import os
+    secret = os.getenv("GATEWAY_PROXY_SECRET", "").strip()
+    headers = {"x-gateway-secret": secret} if secret else {}
+    with TestClient(app, headers=headers) as test_client:
         yield test_client
 
 
@@ -1092,29 +1095,35 @@ def test_api_camera_reconnect_endpoint(client):
         camera.real_frame_count += 5
         return True
 
-    with patch.object(camera, "reconnect", side_effect=fake_reconnect), \
-         patch.object(camera, "read_frame", return_value=(True, dummy_frame)), \
-         patch.object(CameraStreamReader, "is_camera_connected", new_callable=PropertyMock, return_value=True), \
-         patch.object(CameraStreamReader, "is_stale", new_callable=PropertyMock, return_value=False):
-        camera.use_synthetic = False
-        camera.last_real_frame_timestamp = time.time()
-        resp = client.post("/camera/reconnect")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "reconnected"
-        assert data["camera_connected"] is True
-        assert data["is_synthetic"] is False
+    orig_synth = camera.use_synthetic
+    orig_last_ts = camera.last_real_frame_timestamp
+    try:
+        with patch.object(camera, "reconnect", side_effect=fake_reconnect), \
+             patch.object(camera, "read_frame", return_value=(True, dummy_frame)), \
+             patch.object(CameraStreamReader, "is_camera_connected", new_callable=PropertyMock, return_value=True), \
+             patch.object(CameraStreamReader, "is_stale", new_callable=PropertyMock, return_value=False):
+            camera.use_synthetic = False
+            camera.last_real_frame_timestamp = time.time()
+            resp = client.post("/camera/reconnect")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["status"] == "reconnected"
+            assert data["camera_connected"] is True
+            assert data["is_synthetic"] is False
 
-    with patch.object(camera, "reconnect", return_value=False), \
-         patch.object(CameraStreamReader, "is_camera_connected", new_callable=PropertyMock, return_value=False), \
-         patch.object(CameraStreamReader, "is_stale", new_callable=PropertyMock, return_value=False):
-        camera.use_synthetic = True
-        resp = client.post("/camera/reconnect")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["status"] == "failed"
-        assert data["camera_connected"] is False
-        assert data["is_synthetic"] is True
+        with patch.object(camera, "reconnect", return_value=False), \
+             patch.object(CameraStreamReader, "is_camera_connected", new_callable=PropertyMock, return_value=False), \
+             patch.object(CameraStreamReader, "is_stale", new_callable=PropertyMock, return_value=False):
+            camera.use_synthetic = False
+            resp = client.post("/camera/reconnect")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["status"] == "failed"
+            assert data["camera_connected"] is False
+            assert data["is_synthetic"] is False
+    finally:
+        camera.use_synthetic = orig_synth
+        camera.last_real_frame_timestamp = orig_last_ts
 
 
 def test_api_health_accurate_status_categories(client):

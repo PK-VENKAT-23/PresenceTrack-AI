@@ -19,7 +19,12 @@ Features:
 
 import argparse
 import errno
-import fcntl
+try:
+    import fcntl
+    msvcrt = None
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
 import json
 import logging
 import os
@@ -778,7 +783,11 @@ class SupervisorDaemon:
         """Prevent multiple supervisor instances using non-blocking flock."""
         try:
             self.lock_fd = os.open(str(SUPERVISOR_LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o644)
-            fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fcntl is not None:
+                fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                os.lseek(self.lock_fd, 0, os.SEEK_SET)
+                msvcrt.locking(self.lock_fd, msvcrt.LK_NBLCK, 1)
             SUPERVISOR_PID_FILE.write_text(str(os.getpid()))
             return True
         except (IOError, OSError):
@@ -788,7 +797,11 @@ class SupervisorDaemon:
         """Release single-instance lock upon shutdown."""
         if self.lock_fd is not None:
             try:
-                fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
+                else:
+                    os.lseek(self.lock_fd, 0, os.SEEK_SET)
+                    msvcrt.locking(self.lock_fd, msvcrt.LK_UNLCK, 1)
                 os.close(self.lock_fd)
             except Exception:
                 pass

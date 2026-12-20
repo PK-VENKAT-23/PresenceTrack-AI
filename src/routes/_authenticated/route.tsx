@@ -8,6 +8,15 @@ const VALID_ROLES: UserRole[] = ["employee", "hr_ops", "security", "super_admin"
 export const Route = createFileRoute("/_authenticated")({
   ssr: false,
   beforeLoad: async () => {
+    if (
+      typeof window !== "undefined" &&
+      window.sessionStorage.getItem("pt_auth_tab_active") !== "1"
+    ) {
+      // Do NOT attach reason=expired/logged_out and do NOT call signOut() here,
+      // so other authenticated tabs remain logged in.
+      throw redirect({ to: "/login" });
+    }
+
     const {
       data: { user },
       error: userErr,

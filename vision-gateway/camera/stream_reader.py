@@ -245,7 +245,7 @@ class CameraStreamReader:
                 response = requests.get(
                     self.source,
                     stream=True,
-                    timeout=(4.0, 5.0),
+                    timeout=(4.0, 12.0),
                     headers={"Accept": "multipart/x-mixed-replace"},
                 )
                 response.raise_for_status()
@@ -253,7 +253,7 @@ class CameraStreamReader:
                 try:
                     sock = _extract_raw_socket(response)
                     if sock is not None:
-                        sock.settimeout(2.5)
+                        sock.settimeout(10.0)
                 except Exception:
                     pass
 
@@ -454,7 +454,7 @@ class CameraStreamReader:
                 response = requests.get(
                     self.source,
                     stream=True,
-                    timeout=(4.0, 5.0),
+                    timeout=(4.0, 12.0),
                     headers={"Accept": "multipart/x-mixed-replace"},
                 )
                 response.raise_for_status()
@@ -462,7 +462,7 @@ class CameraStreamReader:
                 try:
                     sock = _extract_raw_socket(response)
                     if sock is not None:
-                        sock.settimeout(2.5)
+                        sock.settimeout(10.0)
                 except Exception:
                     pass
 

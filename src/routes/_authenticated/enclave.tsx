@@ -22,6 +22,9 @@ function EnclaveLayout() {
         email: user?.email ?? undefined,
       },
     }).catch(() => {});
+    if (typeof window !== "undefined") {
+      window.sessionStorage.removeItem("pt_auth_tab_active");
+    }
     await queryClient.cancelQueries();
     queryClient.clear();
     await supabase.auth.signOut();

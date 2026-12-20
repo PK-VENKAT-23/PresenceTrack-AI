@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Union
 import urllib.error
 import urllib.request
 import cv2
-from fastapi import Depends, FastAPI, HTTPException, status, Header
+from fastapi import Depends, FastAPI, HTTPException, Request, status, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -506,6 +506,167 @@ def _attach_face_matches_to_tracks(
     return attached_matches
 
 
+def _is_face_crop_sufficient_quality(
+    face_crop: Optional[np.ndarray],
+    bbox: Optional[tuple] = None,
+    min_size: int = 28,
+    min_blur_var: float = 25.0,
+) -> bool:
+    """Lightweight quality gate before SFace inference to skip tiny or severely blurred crops."""
+    if face_crop is None or face_crop.size == 0:
+        return False
+    h, w = face_crop.shape[:2]
+    if h < min_size or w < min_size:
+        return False
+    if bbox is not None and len(bbox) >= 4 and (bbox[2] < min_size or bbox[3] < min_size):
+        return False
+    gray = cv2.cvtColor(face_crop, cv2.COLOR_BGR2GRAY) if face_crop.ndim == 3 else face_crop
+    variance = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    return variance >= min_blur_var
+
+
+def _is_push_mode() -> bool:
+    return str(config.camera_source).strip().lower() == "push"
+
+
+_camera_pipelines: Dict[str, Dict[str, Any]] = {}
+
+
+def _get_camera_pipeline(camera_id: str) -> Dict[str, Any]:
+    """Return isolated boundary/tracker/dispatcher state for a camera ID."""
+    if camera_id not in _camera_pipelines:
+        if camera_id == config.camera_id:
+            _camera_pipelines[camera_id] = {
+                "boundary": boundary,
+                "tracker": tracker,
+                "dispatcher": dispatcher,
+                "last_processed_ts": 0.0,
+            }
+        else:
+            cam_boundary = VirtualBoundary(
+                p1=(config.boundary_coords[0], config.boundary_coords[1]),
+                p2=(config.boundary_coords[2], config.boundary_coords[3]),
+                zone_a=config.zone_a,
+                zone_b=config.zone_b,
+                frame_width=config.frame_width,
+                frame_height=config.frame_height,
+            )
+            cam_tracker = ObjectTracker(virtual_boundary=cam_boundary)
+            cam_dispatcher = EventDispatcher(
+                backend_url=config.backend_api_url,
+                device_key=config.device_key,
+                camera_id=camera_id,
+                debounce_seconds=config.debounce_seconds,
+            )
+            _camera_pipelines[camera_id] = {
+                "boundary": cam_boundary,
+                "tracker": cam_tracker,
+                "dispatcher": cam_dispatcher,
+                "last_processed_ts": 0.0,
+            }
+    return _camera_pipelines[camera_id]
+
+
+def _process_push_camera_once(camera_id: str) -> bool:
+    """Process one fresh, non-duplicate push frame for a single camera with full state isolation."""
+    from camera.frame_buffer import frame_buffer
+
+    pipe = _get_camera_pipeline(camera_id)
+    buffered = frame_buffer.get_latest(camera_id)
+    if buffered is None or not frame_buffer.is_fresh(camera_id):
+        return False
+    if buffered.received_at == pipe["last_processed_ts"]:
+        return False
+
+    arr = np.frombuffer(buffered.jpeg_bytes, dtype=np.uint8)
+    frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if frame is None:
+        return False
+
+    pipe["last_processed_ts"] = buffered.received_at
+    cam_boundary = pipe["boundary"]
+    cam_tracker = pipe["tracker"]
+    cam_dispatcher = pipe["dispatcher"]
+
+    h, w = frame.shape[:2]
+    if w != cam_boundary.frame_width or h != cam_boundary.frame_height:
+        cam_boundary.update_resolution(w, h)
+
+    detections_dict = detector.detect_all(frame)
+    faces = detections_dict["faces"]
+    persons = detections_dict["persons"]
+    tracking_detections = persons if len(persons) > 0 else faces
+
+    face_results = []
+    for face in faces:
+        if not _is_face_crop_sufficient_quality(face.face_crop, face.bbox):
+            continue
+        if face.face_info is not None:
+            res = matcher.identify_face_crop(
+                face_crop=face.face_crop,
+                face_info=face.face_info,
+                source_frame=frame,
+            )
+        elif face.face_crop is not None:
+            res = matcher.identify_face_crop(face_crop=face.face_crop)
+        else:
+            continue
+        face_results.append((face, res))
+
+    active_tracks, crossing_events = cam_tracker.update(tracking_detections)
+    _attach_face_matches_to_tracks(
+        faces=faces,
+        face_results=face_results,
+        active_tracks=active_tracks,
+        required_consecutive_frames=2,
+        strict_match_threshold=0.45,
+        ambiguous_match_threshold=0.363,
+        bounded_verification_window=5,
+        max_missed_grace_frames=2,
+    )
+
+    for event in crossing_events:
+        matched_track = next((tr for tr in active_tracks if tr.track_id == event.track_id), None)
+        is_verified = matched_track.is_verified if matched_track else False
+        user_id = matched_track.matched_person_id if (matched_track and is_verified) else None
+        score = matched_track.matched_cosine if matched_track else 0.0
+        revoked = matched_track.consent_revoked if matched_track else False
+        if user_id and is_verified and not revoked and score >= 0.70 and matcher.auto_attendance_enabled:
+            cam_dispatcher.dispatch_transit(
+                user_id=user_id,
+                direction=event.direction.value,
+                zone_from=event.zone_from,
+                zone_to=event.zone_to,
+                cosine_score=score,
+                dram_scrub_ms=1.2,
+            )
+        elif not revoked:
+            cam_dispatcher.dispatch_unknown_crossing(
+                direction=event.direction.value,
+                zone_from=event.zone_from,
+                zone_to=event.zone_to,
+                cosine_score=score,
+            )
+
+    return True
+
+
+def _get_push_frame(camera_id: str, max_age_sec: float = 8.0):
+    """Retrieve and decode a fresh JPEG frame from MultiCameraFrameBuffer for push mode."""
+    from camera.frame_buffer import frame_buffer
+
+    buffered = frame_buffer.get_latest(camera_id)
+    if buffered is None:
+        return None, False, False
+    if not frame_buffer.is_fresh(camera_id, max_age_sec=max_age_sec):
+        return None, False, True
+    arr = np.frombuffer(buffered.jpeg_bytes, dtype=np.uint8)
+    decoded = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if decoded is None:
+        return None, False, True
+    return decoded, True, False
+
+
 def processing_pipeline_loop():
     """Main CV loop running at target FPS."""
     delay = 1.0 / max(1, config.target_fps)
@@ -518,12 +679,18 @@ def processing_pipeline_loop():
         t0 = time.time()
         now_sec = time.time()
 
-        # Determine true camera hardware online status
-        is_hardware_online = (
-            camera.is_camera_live
-            if not camera.use_synthetic
-            else (camera._is_configured_synthetic() and camera.is_connected)
-        )
+        push_mode = _is_push_mode()
+        push_frame = None
+        push_is_stale = False
+        if push_mode:
+            push_frame, is_hardware_online, push_is_stale = _get_push_frame(config.camera_id)
+        else:
+            # Determine true camera hardware online status
+            is_hardware_online = (
+                camera.is_camera_live
+                if not camera.use_synthetic
+                else (camera._is_configured_synthetic() and camera.is_connected)
+            )
 
         # Heartbeat: register on startup, every 15 seconds, or immediately upon connectivity transition
         if (now_sec - heartbeat_timer) >= 15.0 or (is_hardware_online != last_hardware_online):
@@ -552,7 +719,7 @@ def processing_pipeline_loop():
             except Exception as e:
                 logger.warning("Periodic background template sync error: %s", e)
 
-        frame = camera.get_latest_frame()
+        frame = push_frame if push_mode else camera.get_latest_frame()
         if frame is not None and is_hardware_online:
             state.frames_processed += 1
             h, w = frame.shape[:2]
@@ -938,6 +1105,19 @@ def processing_pipeline_loop():
                 ),
             }
 
+        # In push mode, process secondary registered cameras independently with error isolation.
+        # The primary camera (config.camera_id) keeps its existing singleton/telemetry path above.
+        if push_mode:
+            from camera.frame_buffer import ALLOWED_CAMERA_IDS
+
+            for secondary_cam_id in sorted(ALLOWED_CAMERA_IDS):
+                if secondary_cam_id == config.camera_id:
+                    continue
+                try:
+                    _process_push_camera_once(secondary_cam_id)
+                except Exception as exc:
+                    logger.warning("Push-mode processing error for %s: %s", secondary_cam_id, exc)
+
         # Dispatch telemetry at 1 Hz
         if (now_sec - last_telemetry_dispatch) >= 1.0:
             last_telemetry_dispatch = now_sec
@@ -1031,9 +1211,10 @@ def sync_enrolled_templates() -> int:
 async def lifespan(app: FastAPI):
     # Startup: sync enrolled templates from backend
     sync_enrolled_templates()
-    camera.connect()
-    camera.start()
-    health_monitor.start()
+    if not _is_push_mode():
+        camera.connect()
+        camera.start()
+        health_monitor.start()
     state.is_running = True
     state._thread = threading.Thread(target=processing_pipeline_loop, daemon=True)
     state._thread.start()
@@ -1042,8 +1223,9 @@ async def lifespan(app: FastAPI):
     state.is_running = False
     if state._thread and state._thread.is_alive():
         state._thread.join(timeout=2.0)
-    health_monitor.stop()
-    camera.stop()
+    if not _is_push_mode():
+        health_monitor.stop()
+        camera.stop()
 
 
 app = FastAPI(
@@ -1077,6 +1259,34 @@ def index():
 
 @app.get("/health", response_model=HealthResponse, tags=["Diagnostics"])
 def health():
+    if _is_push_mode():
+        from camera.frame_buffer import frame_buffer
+
+        buffered = frame_buffer.get_latest(config.camera_id)
+        is_stale = buffered is not None and not frame_buffer.is_fresh(config.camera_id)
+        is_online = buffered is not None and not is_stale
+        health_status = "healthy" if is_online else ("stale_stream" if is_stale else "camera_disconnected")
+        return HealthResponse(
+            status=health_status,
+            camera_id=config.camera_id,
+            camera_connected=is_online,
+            frames_processed=state.frames_processed,
+            active_tracks=len(tracker.tracks),
+            transits_emitted=state.transits_emitted,
+            unknown_alerts_emitted=state.unknown_alerts_emitted,
+            uptime_seconds=round(time.time() - state.start_time, 1),
+            auto_biometric_attendance_enabled=matcher.auto_attendance_enabled,
+            recognition_model=matcher.model.model_name,
+            embedding_dimension=matcher.model.embedding_dim,
+            is_synthetic=False,
+            is_stale=is_stale,
+            real_frame_count=state.frames_processed,
+            recovery_status="LIVE" if is_online else ("STALE" if is_stale else "WAITING_FOR_PUSH"),
+            consecutive_failures=0,
+            current_failure_reason=None,
+            last_real_frame_timestamp=buffered.received_at if buffered else None,
+        )
+
     has_real_frames = (camera.real_frame_count > 0) or bool(getattr(camera, "_forced_is_camera_connected", False))
     is_online = (
         (camera.is_camera_live and has_real_frames and not camera.is_stale)
@@ -1143,6 +1353,44 @@ def require_gateway_proxy_secret(
         return
     if not x_gateway_secret or not hmac.compare_digest(x_gateway_secret, expected):
         raise HTTPException(status_code=401, detail="Invalid or missing gateway proxy secret")
+
+
+@app.post("/api/esp32/frame", tags=["ESP32 Ingest"])
+async def ingest_esp32_frame(
+    request: Request,
+    camera_id: str = Header(..., alias="x-camera-id"),
+    x_device_key: Optional[str] = Header(None, alias="x-device-key"),
+):
+    """Authenticated HTTPS JPEG frame ingestion into MultiCameraFrameBuffer."""
+    from camera.frame_buffer import ALLOWED_CAMERA_IDS, MAX_FRAME_BYTES, frame_buffer
+
+    expected_key = os.getenv("ESP32_DEVICE_KEY", config.device_key).strip()
+    if not expected_key or not x_device_key or not hmac.compare_digest(x_device_key, expected_key):
+        raise HTTPException(status_code=401, detail="Invalid or missing device key")
+
+    if camera_id not in ALLOWED_CAMERA_IDS:
+        raise HTTPException(status_code=403, detail="Unauthorized camera_id")
+
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_FRAME_BYTES:
+        raise HTTPException(status_code=413, detail="Frame exceeds maximum allowed size")
+
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="Empty frame")
+    if len(body) > MAX_FRAME_BYTES:
+        raise HTTPException(status_code=413, detail="Frame exceeds maximum allowed size")
+    if not (body.startswith(b"\xff\xd8") and body.endswith(b"\xff\xd9")):
+        raise HTTPException(status_code=400, detail="Malformed JPEG frame")
+
+    arr = np.frombuffer(body, dtype=np.uint8)
+    decoded = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if decoded is None:
+        raise HTTPException(status_code=400, detail="Undecodable JPEG frame")
+
+    h, w = decoded.shape[:2]
+    frame_buffer.put(camera_id, body, width=int(w), height=int(h))
+    return {"status": "accepted", "camera_id": camera_id, "width": int(w), "height": int(h), "bytes": len(body)}
 
 
 @app.get("/camera/diagnostics", response_model=CameraDiagnosticsResponse, tags=["Diagnostics"], dependencies=[Depends(require_gateway_proxy_secret)])
@@ -1371,36 +1619,56 @@ def encode_mjpeg_chunk(frame: Optional[np.ndarray], quality: int = 80) -> Option
 async def generate_mjpeg_stream(
     max_frames: Optional[int] = None,
     max_consecutive_empty: Optional[int] = None,
+    camera_id: Optional[str] = None,
 ):
     """
     Yields multipart MJPEG chunks for each fresh frame retrieved from
-    the camera reader's thread-safe latest-frame buffer.
+    MultiCameraFrameBuffer (push mode) or the camera reader's latest-frame buffer (pull mode).
     Directly streams native pre-formatted JPEG chunks when available,
     avoiding double JPEG encoding, eliminating compression artifacts, and ensuring zero lag.
     """
+    from camera.frame_buffer import frame_buffer
+
     delay = 1.0 / max(1, config.target_fps)
     frames_yielded = 0
     empty_count = 0
     stale_duration = 0.0
     last_yielded_count = -1
+    last_push_ts = -1.0
+    target_camera_id = camera_id or config.camera_id
+    push_mode = _is_push_mode()
 
     try:
         while True:
             chunk = None
             current_count = camera.frame_count
 
-            # 1. Prefer native raw JPEG chunk directly from camera reader (zero re-encoding overhead)
-            raw_chunk = camera.get_latest_jpeg_chunk()
-            if raw_chunk is not None:
-                if max_frames is not None or current_count != last_yielded_count:
-                    chunk = raw_chunk
+            if push_mode:
+                buffered = frame_buffer.get_latest(target_camera_id)
+                if buffered is not None and frame_buffer.is_fresh(target_camera_id):
+                    if max_frames is not None or buffered.received_at != last_push_ts:
+                        jpeg = buffered.jpeg_bytes
+                        chunk = (
+                            b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            + str(len(jpeg)).encode("ascii")
+                            + b"\r\n\r\n"
+                            + jpeg
+                            + b"\r\n"
+                        )
+                        last_push_ts = buffered.received_at
+            else:
+                # 1. Prefer native raw JPEG chunk directly from camera reader (zero re-encoding overhead)
+                raw_chunk = camera.get_latest_jpeg_chunk()
+                if raw_chunk is not None:
+                    if max_frames is not None or current_count != last_yielded_count:
+                        chunk = raw_chunk
 
-            # 2. Fallback to get_latest_frame if native chunk is not present (e.g. synthetic or patched in tests)
-            if chunk is None:
-                frame = camera.get_latest_frame()
-                if frame is not None:
-                    if max_frames is not None or current_count != last_yielded_count or camera.use_synthetic:
-                        chunk = encode_mjpeg_chunk(frame)
+                # 2. Fallback to get_latest_frame if native chunk is not present (e.g. synthetic or patched in tests)
+                if chunk is None:
+                    frame = camera.get_latest_frame()
+                    if frame is not None:
+                        if max_frames is not None or current_count != last_yielded_count or camera.use_synthetic:
+                            chunk = encode_mjpeg_chunk(frame)
 
             if chunk is not None:
                 last_yielded_count = current_count
@@ -1433,22 +1701,35 @@ async def generate_mjpeg_stream(
 
 
 @app.get("/video_feed", tags=["Video Relay"], dependencies=[Depends(require_gateway_proxy_secret)])
-async def video_feed(max_frames: Optional[int] = None):
+async def video_feed(max_frames: Optional[int] = None, camera_id: Optional[str] = None):
     """
     MJPEG video relay endpoint for browser consumption.
-    Reads latest frames from the single CameraStreamReader instance,
-    encodes them as JPEG, and streams multipart/x-mixed-replace chunks.
-    Allows multiple browser clients to view the camera simultaneously
-    without creating additional connections to the ESP32-CAM.
-    If the camera is offline/disconnected, returns 503 Service Unavailable
+    Reads latest frames from MultiCameraFrameBuffer (push mode) or the single
+    CameraStreamReader instance (pull mode), and streams multipart/x-mixed-replace chunks.
+    If the camera is offline/disconnected/stale, returns 503 Service Unavailable
     so the browser immediately knows the stream is not active.
     """
-    frame = camera.get_latest_frame()
-    if frame is None and not camera.is_camera_live and not camera.use_synthetic and max_frames is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Camera stream offline, disconnected, or stale",
-        )
+    target_camera_id = camera_id or config.camera_id
+    if _is_push_mode():
+        from camera.frame_buffer import ALLOWED_CAMERA_IDS, frame_buffer
+
+        if target_camera_id not in ALLOWED_CAMERA_IDS:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Unauthorized camera_id",
+            )
+        if not frame_buffer.is_fresh(target_camera_id) and max_frames is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Camera stream offline, disconnected, or stale",
+            )
+    else:
+        frame = camera.get_latest_frame()
+        if frame is None and not camera.is_camera_live and not camera.use_synthetic and max_frames is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Camera stream offline, disconnected, or stale",
+            )
 
     headers = {
         "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -1457,7 +1738,7 @@ async def video_feed(max_frames: Optional[int] = None):
         "Access-Control-Allow-Origin": "*",
     }
     return StreamingResponse(
-        generate_mjpeg_stream(max_frames=max_frames),
+        generate_mjpeg_stream(max_frames=max_frames, camera_id=target_camera_id),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers=headers,
     )

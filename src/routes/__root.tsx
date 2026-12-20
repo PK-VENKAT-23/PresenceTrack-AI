@@ -42,6 +42,9 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
   }, [error]);
 
   const handleSignOut = async () => {
+    if (typeof window !== "undefined") {
+      window.sessionStorage.removeItem("pt_auth_tab_active");
+    }
     try {
       await supabase.auth.signOut();
     } catch {
@@ -162,6 +165,9 @@ function RootComponent() {
       }
       router.invalidate();
       if (event === "SIGNED_OUT") {
+        if (typeof window !== "undefined") {
+          window.sessionStorage.removeItem("pt_auth_tab_active");
+        }
         queryClient.clear();
       } else {
         queryClient.invalidateQueries();

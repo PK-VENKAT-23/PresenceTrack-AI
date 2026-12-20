@@ -74,6 +74,7 @@ export function Esp32CanvasOverlay({
   const [streamStatus, setStreamStatus] = useState<StreamStatus>("idle");
   const [retryKey, setRetryKey] = useState(0);
   const [streamToken, setStreamToken] = useState<string | null>(null);
+  const latestTokenRef = useRef<string | null>(null);
   const lastStatusRef = useRef<StreamStatus>("idle");
 
   // Relay video through Vision Gateway to avoid ESP32-CAM single-client contention.
@@ -86,8 +87,10 @@ export function Esp32CanvasOverlay({
         : GATEWAY_VIDEO_FEED_URL;
 
   const resolvedStreamUrl =
-    baseStreamUrl === GATEWAY_VIDEO_FEED_URL && streamToken
-      ? `${baseStreamUrl}?token=${encodeURIComponent(streamToken)}`
+    baseStreamUrl === GATEWAY_VIDEO_FEED_URL
+      ? streamToken
+        ? `${baseStreamUrl}?token=${encodeURIComponent(streamToken)}`
+        : null
       : baseStreamUrl;
 
   const updateStatus = useCallback(
@@ -123,6 +126,7 @@ export function Esp32CanvasOverlay({
         });
         if (!resp.ok) {
           if (!cancelled && (resp.status === 401 || resp.status === 403)) {
+            latestTokenRef.current = null;
             setStreamToken(null);
             updateStatus("error");
           }
@@ -130,7 +134,12 @@ export function Esp32CanvasOverlay({
         }
         const json = (await resp.json()) as { token?: string };
         if (!cancelled && json.token) {
-          setStreamToken(json.token);
+          latestTokenRef.current = json.token;
+          // Do not swap <img src> while the MJPEG stream is actively playing.
+          // The renewed token is retained in latestTokenRef for the next reconnect.
+          if (lastStatusRef.current !== "active") {
+            setStreamToken(json.token);
+          }
         }
       } catch {
         // Keep existing state safely on transient network error
@@ -154,9 +163,6 @@ export function Esp32CanvasOverlay({
       return;
     }
 
-    console.info(`[Esp32Stream] Initializing connection to ${resolvedStreamUrl} (reconnect attempt #${retryKey + 1})`);
-    updateStatus("connecting");
-
     const checkFrames = () => {
       const img = imgRef.current;
       if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -168,6 +174,9 @@ export function Esp32CanvasOverlay({
     };
 
     if (checkFrames()) return;
+
+    console.info(`[Esp32Stream] Initializing connection to ${resolvedStreamUrl} (reconnect attempt #${retryKey + 1})`);
+    updateStatus("connecting");
 
     let elapsedMs = 0;
     const intervalMs = 250;
@@ -192,17 +201,20 @@ export function Esp32CanvasOverlay({
     return () => clearInterval(interval);
   }, [resolvedStreamUrl, isLive, retryKey, updateStatus]);
 
-  // Automatic background reconnection when stream errors or times out while camera is live
+  // Automatic background reconnection only on genuine stream errors (never tear down an in-flight stream on timeout)
   useEffect(() => {
-    if (!isLive || (streamStatus !== "error" && streamStatus !== "timeout")) {
+    if (!isLive || streamStatus !== "error") {
       return undefined;
     }
     const timer = setTimeout(() => {
       console.info("[Esp32Stream] Auto-retrying stream connection...");
+      if (latestTokenRef.current && latestTokenRef.current !== streamToken) {
+        setStreamToken(latestTokenRef.current);
+      }
       setRetryKey((k) => k + 1);
     }, 3000);
     return () => clearTimeout(timer);
-  }, [streamStatus, isLive]);
+  }, [streamStatus, isLive, streamToken]);
 
   const hasActiveStream = streamStatus === "active";
 
@@ -444,15 +456,15 @@ export function Esp32CanvasOverlay({
 
   return (
     <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-stage">
-      {isLive && resolvedStreamUrl && (
+      {(isLive || streamStatus === "active") && resolvedStreamUrl && (
         <img
           ref={imgRef}
-          key={`${resolvedStreamUrl}-${retryKey}`}
+          key={retryKey}
           src={resolvedStreamUrl}
           alt="ESP32-CAM live stream"
           className={cn(
             "absolute inset-0 h-full w-full object-cover transition-opacity duration-200",
-            hasActiveStream && !isStale ? "opacity-100" : "opacity-0",
+            hasActiveStream && isLive && !isStale ? "opacity-100" : "opacity-0",
           )}
           onLoad={() => {
             console.info(`[Esp32Stream] Image element onLoad dispatched for ${resolvedStreamUrl}`);

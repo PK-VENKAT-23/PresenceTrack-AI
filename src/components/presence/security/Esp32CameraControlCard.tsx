@@ -69,7 +69,7 @@ export function Esp32CameraControlCard({
   // STREAM STALE, CAMERA OFFLINE, GATEWAY OFFLINE, RECOVERY FAILED, PHYSICAL POWER CYCLE REQUIRED
   const recoveryStatus = telemetry?.recovery_status?.toUpperCase() || "IDLE";
   const isTelemetryTimeStale = telemetry?.updated_at
-    ? Date.now() - new Date(telemetry.updated_at).getTime() > 4000
+    ? Date.now() - new Date(telemetry.updated_at).getTime() > 12000
     : false;
   const isStale = Boolean(telemetry?.is_stale) || isTelemetryTimeStale;
   const effectiveLive = isCameraLive && streamState !== "error";
@@ -278,7 +278,7 @@ export function Esp32CameraControlCard({
 
       {/* Primary Video Feed Overlay */}
       <Esp32CanvasOverlay
-        isLive={effectiveLive && displayState !== "RECOVERY FAILED" && displayState !== "PHYSICAL POWER CYCLE REQUIRED"}
+        isLive={isCameraLive && displayState !== "RECOVERY FAILED" && displayState !== "PHYSICAL POWER CYCLE REQUIRED"}
         isStale={isStale || isRefreshing || displayState === "RECONNECTING" || displayState === "CAMERA REBOOTING"}
         streamUrl={effectiveLive || isNodeAttested ? GATEWAY_VIDEO_FEED_URL : null}
         faceDetected={!isStale && isCameraLive && (telemetry?.face_detected ?? false)}

@@ -84,62 +84,13 @@ function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  // Already signed in → route straight to assigned enclave (unless explicit logout or expired reason)
+  // Require fresh email + password authentication whenever visiting /login.
+  // Clear stale session state on explicit logout or expiration.
   useEffect(() => {
     if (search.reason === "logged_out" || search.reason === "expired") {
       void supabase.auth.signOut();
-      return;
     }
-
-    supabase.auth.getUser().then(async ({ data, error: userErr }) => {
-      if (userErr || !data?.user) return;
-
-      const [{ data: roleRow, error: roleErr }, { data: profiles, error: profileErr }] =
-        await Promise.all([
-          supabase.from("user_roles").select("role").eq("user_id", data.user.id).maybeSingle(),
-          supabase
-            .from("enterprise_users")
-            .select("id, auth_user_id, is_active, invitation_status")
-            .eq("auth_user_id", data.user.id),
-        ]);
-
-      if (roleErr || profileErr || !profiles || profiles.length !== 1) {
-        await supabase.auth.signOut();
-        navigate({ to: "/unauthorized", search: { reason: "forbidden" }, replace: true });
-        return;
-      }
-
-      const profile = profiles[0];
-    if (!profile) {
-      await supabase.auth.signOut();
-      navigate({ to: "/unauthorized", search: { reason: "forbidden" }, replace: true });
-      return;
-    }
-      if (!profile) {
-        await supabase.auth.signOut();
-        navigate({ to: "/unauthorized", search: { reason: "forbidden" }, replace: true });
-        return;
-      }
-      if (profile.invitation_status === "RECONCILIATION_REQUIRED") {
-        await supabase.auth.signOut();
-        navigate({ to: "/unauthorized", search: { reason: "quarantined" }, replace: true });
-      } else if (profile.is_active === false) {
-        await supabase.auth.signOut();
-        navigate({ to: "/unauthorized", search: { reason: "deactivated" }, replace: true });
-      } else if (profile.invitation_status !== "LINKED") {
-        await supabase.auth.signOut();
-        navigate({ to: "/unauthorized", search: { reason: "forbidden" }, replace: true });
-      } else {
-        const candidateRole = roleRow?.role as UserRole | undefined;
-        if (!candidateRole || !VALID_ROLES.includes(candidateRole)) {
-          await supabase.auth.signOut();
-          navigate({ to: "/unauthorized", search: { reason: "no_role" }, replace: true });
-        } else {
-          navigate({ to: enclavePathFor(candidateRole), replace: true });
-        }
-      }
-    });
-  }, [navigate, search.reason]);
+  }, [search.reason]);
 
   const handleSignIn = async (e: FormEvent) => {
     e.preventDefault();
@@ -259,6 +210,11 @@ function LoginPage() {
       return;
     }
 
+    // Mark this browser tab as actively authenticated only after all checks pass
+    if (typeof window !== "undefined") {
+      window.sessionStorage.setItem("pt_auth_tab_active", "1");
+    }
+
     // Record successful login audit only after all authorization checks pass
     recordAuthEvent({
       data: {
@@ -339,7 +295,7 @@ function LoginPage() {
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="alex.rivera@presencetrack.corp"
+              placeholder="Enter your corporate email"
               className="glass-input w-full"
               disabled={loading}
             />

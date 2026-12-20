@@ -5,6 +5,7 @@ import { Settings, ShieldCheck, Activity } from "lucide-react";
 import { isNodeLive } from "@/lib/ambient";
 import { canAccessEnclave, enclavePathFor } from "@/lib/enclaves";
 import { liveTelemetryQuery, nodesQuery, recentTransitsQuery } from "@/lib/queries";
+import { getCameraStatus } from "@/lib/camera.functions";
 import { useRealtimeRefresh } from "@/hooks/use-realtime";
 import { Esp32StreamGrid } from "@/components/presence/security/Esp32StreamGrid";
 import { Esp32CameraControlCard } from "@/components/presence/security/Esp32CameraControlCard";
@@ -65,11 +66,25 @@ function SecurityEnclave() {
   const isNodeAttested = Boolean(
     activeNode && activeNode.id === "ESP32-CAM-01-NORTH" && isNodeLive(activeNode),
   );
+  const { data: gatewayStatusRes } = useQuery({
+    queryKey: ["camera", "gateway-status"],
+    queryFn: () => getCameraStatus(),
+    refetchInterval: 5000,
+    staleTime: 4000,
+  });
+  const gwStatus = gatewayStatusRes?.status;
+  const isGatewayStreamLive = Boolean(
+    gwStatus?.is_camera_connected === true &&
+      gwStatus?.is_stale === false &&
+      gwStatus?.is_synthetic === false &&
+      gwStatus?.recovery_status?.toUpperCase() === "LIVE",
+  );
   const isTelemetryTimeStale = telemetry?.updated_at
-    ? Date.now() - new Date(telemetry.updated_at).getTime() > 4000
+    ? Date.now() - new Date(telemetry.updated_at).getTime() > 12000
     : false;
   const isStale = Boolean(telemetry?.is_stale) || isTelemetryTimeStale;
-  const isCameraLive = Boolean(isNodeAttested && !isStale);
+  // Separate physical stream availability (authoritative Gateway health) from Supabase node attestation.
+  const isCameraLive = Boolean(isGatewayStreamLive || (isNodeAttested && !isStale));
   const feed = useMemo(
     () =>
       transits

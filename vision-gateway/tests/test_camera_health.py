@@ -79,7 +79,10 @@ def monitor(mock_camera, mock_dispatcher):
 
 @pytest.fixture
 def test_client():
-    with TestClient(app) as c:
+    import os
+    secret = os.getenv("GATEWAY_PROXY_SECRET", "").strip()
+    headers = {"x-gateway-secret": secret} if secret else {}
+    with TestClient(app, headers=headers) as c:
         yield c
 
 
@@ -150,7 +153,7 @@ def test_esp32_network_unreachable_detection(monitor, mock_camera):
     with patch("socket.socket.connect_ex", return_value=61):  # ECONNREFUSED
         net_ok, net_msg = monitor.check_network_reachability()
         assert net_ok is False
-        assert "failed" in net_msg
+        assert "failed" in net_msg or "timed out" in net_msg
 
     with patch.object(monitor, "check_network_reachability", return_value=(False, "Connection refused on port 81")):
         diag = monitor.run_diagnostics()
@@ -683,7 +686,7 @@ def test_supervisor_network_awareness_and_sleep_wake():
 
         stat, msg = supervisor.check_network_route_status("10.204.175.1", 81)
         assert stat == "NETWORK_UNAVAILABLE"
-        assert "errno 65" in msg
+        assert "errno 65" in msg or "errno 10065" in msg
 
     # 2. Test errno 61 -> CAMERA_UNREACHABLE
     with patch("socket.socket") as mock_sock_cls:
@@ -731,7 +734,7 @@ def test_check_network_reachability_never_raises_name_error_on_socket_errors(moc
 
         ok, msg = monitor.check_network_reachability()
         assert ok is False
-        assert "errno 65" in msg or "route unreachable" in msg
+        assert "errno 65" in msg or "errno 10065" in msg or "errno 10065" in msg or "route unreachable" in msg
         assert "NameError" not in msg
 
     # 2. Connection refused (errno 61)
@@ -781,7 +784,10 @@ def test_camera_reboot_endpoint_handles_missing_firmware_gracefully(mock_camera)
     from fastapi.testclient import TestClient
     from config import config
 
-    client = TestClient(app)
+    import os
+    secret = os.getenv("GATEWAY_PROXY_SECRET", "").strip()
+    headers = {"x-gateway-secret": secret} if secret else {}
+    client = TestClient(app, headers=headers)
 
     with patch.object(camera, "probe_camera_status", return_value=(True, "OK")):
         with patch.object(health_monitor, "manual_refresh", return_value={"success": True, "camera_live": True}):

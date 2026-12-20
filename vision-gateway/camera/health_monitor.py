@@ -393,7 +393,7 @@ class CameraHealthMonitor:
             )
 
             # 1. Reconnect camera transport
-            success = self.camera.reconnect(force=True)
+            success = self.camera.reconnect(force=False)
 
             # 2. Verification window: poll for real frame advancement (up to 5.0 seconds)
             self.recovery_status = "VERIFYING_FRESH_FRAMES"

@@ -197,20 +197,40 @@ describe("Phase 5: Vision Gateway & Security Telemetry Integration", () => {
       expect(screen.queryByText("Identity Verified")).toBeNull();
     });
 
-    it("routes direct ESP32 streamUrl to gateway video relay URL", () => {
-      render(
-        <Esp32CanvasOverlay
-          isLive={true}
-          streamUrl="http://192.168.1.18:81/stream"
-          faceDetected={false}
-          faceBoundingBox={null}
-          scScore={0}
-        />,
-      );
-      const img = screen.getByAltText("ESP32-CAM live stream") as HTMLImageElement;
-      expect(img).toBeDefined();
-      expect(img.src).toContain("/api/camera/video-feed");
-      expect(screen.getByText("CONNECTING…")).toBeDefined();
+    it("routes direct ESP32 streamUrl to gateway video relay URL after streamToken resolves", async () => {
+      const { supabase } = await import("@/integrations/supabase/client");
+      const getSessionSpy = vi.spyOn(supabase.auth, "getSession").mockResolvedValue({
+        data: { session: { access_token: "test-access-token" } as never },
+        error: null,
+      });
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ token: "test-signed-token" }),
+      } as Response);
+
+      try {
+        render(
+          <Esp32CanvasOverlay
+            isLive={true}
+            streamUrl="http://192.168.1.18:81/stream"
+            faceDetected={false}
+            faceBoundingBox={null}
+            scScore={0}
+          />,
+        );
+        // No protected video-feed <img> is rendered while streamToken is null
+        expect(screen.queryByAltText("ESP32-CAM live stream")).toBeNull();
+
+        // Once streamToken resolves, the authenticated URL is rendered
+        const img = (await screen.findByAltText("ESP32-CAM live stream")) as HTMLImageElement;
+        expect(img).toBeDefined();
+        expect(img.src).toContain("/api/camera/video-feed?token=test-signed-token");
+        expect(await screen.findByText("CONNECTING…")).toBeDefined();
+      } finally {
+        getSessionSpy.mockRestore();
+        fetchSpy.mockRestore();
+      }
     });
 
     it("renders gateway video relay URL directly when provided", () => {
