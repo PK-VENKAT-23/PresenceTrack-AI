@@ -54,3 +54,5 @@ firmware/**/config.h
 *.sln
 *.sw?
 firmware/backup_pre_deploy_20261125/
+
+vision-gateway/eval_dataset/
