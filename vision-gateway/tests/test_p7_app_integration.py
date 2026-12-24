@@ -70,3 +70,17 @@ def test_readiness_probe_returns_ready():
     body = res.json()
     assert body["status"] == "ready"
     assert "adapters_registered" in body
+
+
+def test_lifespan_startup_does_not_block_on_slow_template_sync(monkeypatch):
+    def slow_sync():
+        time.sleep(2.0)
+        return 0
+
+    monkeypatch.setattr(main, "_is_push_mode", lambda: True)
+    monkeypatch.setattr(main, "sync_enrolled_templates", slow_sync)
+    t0 = time.monotonic()
+    with TestClient(main.app) as client:
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0
+        assert client.get("/readyz").status_code == 200

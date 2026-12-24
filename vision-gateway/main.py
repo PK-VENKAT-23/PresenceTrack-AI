@@ -1295,19 +1295,26 @@ def sync_enrolled_templates() -> int:
         _sync_lock.release()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Startup: sync enrolled templates from backend
-    sync_enrolled_templates()
-    if not _is_push_mode():
-        camera.connect()
-        camera.start()
-        health_monitor.start()
+def _background_startup_init() -> None:
+    try:
+        sync_enrolled_templates()
+    except Exception as exc:
+        logger.warning(f"Background template sync warning: {exc}")
     try:
         camera_source_store.load_from_supabase(start_adapters=False)
         camera_adapter_registry.start_all()
     except Exception as exc:
         logger.warning(f"External camera adapter startup warning: {exc}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: bind port immediately; run template sync & external camera reload in background
+    if not _is_push_mode():
+        camera.connect()
+        camera.start()
+        health_monitor.start()
+    threading.Thread(target=_background_startup_init, name="bg-startup-init", daemon=True).start()
     state.is_running = True
     state._thread = threading.Thread(target=processing_pipeline_loop, daemon=True)
     state._thread.start()
