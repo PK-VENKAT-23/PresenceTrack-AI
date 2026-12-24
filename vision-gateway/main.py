@@ -567,6 +567,93 @@ def _get_camera_pipeline(camera_id: str) -> Dict[str, Any]:
     return _camera_pipelines[camera_id]
 
 
+from dataclasses import asdict
+from camera.adapters import CameraAdapterRegistry
+from camera.nvr_manager import NvrManager
+from camera.source_store import CameraSourceStore
+
+camera_adapter_registry = CameraAdapterRegistry()
+nvr_manager = NvrManager("NVR-DEFAULT", registry=camera_adapter_registry)
+camera_source_store = CameraSourceStore(registry=camera_adapter_registry)
+
+
+def _process_decoded_frame_for_camera(camera_id: str, frame: np.ndarray, frame_ts: float) -> bool:
+    """Run YuNet, SFace, per-camera tracker, VirtualBoundary, and dispatcher on a decoded BGR frame."""
+    pipe = _get_camera_pipeline(camera_id)
+    if frame_ts == pipe["last_processed_ts"]:
+        return False
+    pipe["last_processed_ts"] = frame_ts
+    cam_boundary = pipe["boundary"]
+    cam_tracker = pipe["tracker"]
+    cam_dispatcher = pipe["dispatcher"]
+
+    h, w = frame.shape[:2]
+    if w != cam_boundary.frame_width or h != cam_boundary.frame_height:
+        cam_boundary.update_resolution(w, h)
+
+    detections_dict = detector.detect_all(frame)
+    faces = detections_dict["faces"]
+    persons = detections_dict["persons"]
+    tracking_detections = persons if len(persons) > 0 else faces
+
+    face_results = []
+    for face in faces:
+        if not _is_face_crop_sufficient_quality(face.face_crop, face.bbox):
+            continue
+        if face.face_info is not None:
+            res = matcher.identify_face_crop(
+                face_crop=face.face_crop,
+                face_info=face.face_info,
+                source_frame=frame,
+            )
+        elif face.face_crop is not None:
+            res = matcher.identify_face_crop(face_crop=face.face_crop)
+        else:
+            continue
+        face_results.append((face, res))
+
+    active_tracks, crossing_events = cam_tracker.update(tracking_detections)
+    _attach_face_matches_to_tracks(
+        faces=faces,
+        face_results=face_results,
+        active_tracks=active_tracks,
+        required_consecutive_frames=2,
+        strict_match_threshold=0.45,
+        ambiguous_match_threshold=0.363,
+        bounded_verification_window=5,
+        max_missed_grace_frames=2,
+    )
+
+    for event in crossing_events:
+        matched_track = next((tr for tr in active_tracks if tr.track_id == event.track_id), None)
+        is_verified = matched_track.is_verified if matched_track else False
+        user_id = matched_track.matched_person_id if (matched_track and is_verified) else None
+        score = matched_track.matched_cosine if matched_track else 0.0
+        revoked = matched_track.consent_revoked if matched_track else False
+        if user_id and is_verified and not revoked and score >= 0.70 and matcher.auto_attendance_enabled:
+            cam_dispatcher.dispatch_transit(
+                user_id=user_id,
+                direction=event.direction.value,
+                zone_from=event.zone_from,
+                zone_to=event.zone_to,
+                cosine_score=score,
+            )
+    return True
+
+
+def _process_adapter_camera_once(camera_id: str) -> bool:
+    """Process one fresh decoded frame from a registered CameraSourceAdapter (e.g. RTSP/NVR)."""
+    adapter = camera_adapter_registry.get(camera_id)
+    if adapter is None:
+        return False
+    normalized = adapter.get_latest_frame()
+    if normalized is None or normalized.connection_health.is_stale:
+        return False
+    if not isinstance(normalized.frame, np.ndarray):
+        return False
+    return _process_decoded_frame_for_camera(camera_id, normalized.frame, normalized.timestamp)
+
+
 def _process_push_camera_once(camera_id: str) -> bool:
     """Process one fresh, non-duplicate push frame for a single camera with full state isolation."""
     from camera.frame_buffer import frame_buffer
@@ -1114,7 +1201,8 @@ def processing_pipeline_loop():
                 if secondary_cam_id == config.camera_id:
                     continue
                 try:
-                    _process_push_camera_once(secondary_cam_id)
+                    if not _process_push_camera_once(secondary_cam_id):
+                        _process_adapter_camera_once(secondary_cam_id)
                 except Exception as exc:
                     logger.warning("Push-mode processing error for %s: %s", secondary_cam_id, exc)
 
@@ -1215,6 +1303,11 @@ async def lifespan(app: FastAPI):
         camera.connect()
         camera.start()
         health_monitor.start()
+    try:
+        camera_source_store.load_from_supabase(start_adapters=False)
+        camera_adapter_registry.start_all()
+    except Exception as exc:
+        logger.warning(f"External camera adapter startup warning: {exc}")
     state.is_running = True
     state._thread = threading.Thread(target=processing_pipeline_loop, daemon=True)
     state._thread.start()
@@ -1223,6 +1316,10 @@ async def lifespan(app: FastAPI):
     state.is_running = False
     if state._thread and state._thread.is_alive():
         state._thread.join(timeout=2.0)
+    try:
+        camera_adapter_registry.stop_all()
+    except Exception:
+        pass
     if not _is_push_mode():
         health_monitor.stop()
         camera.stop()
@@ -1940,3 +2037,86 @@ def extract_face_embedding(
 
 if __name__ == "__main__":
     uvicorn.run(app, host=config.host, port=config.port)
+
+@app.get('/api/cameras/adapters/health', tags=['Diagnostics'], dependencies=[Depends(require_gateway_proxy_secret)])
+async def get_camera_adapters_health():
+    return {'adapters': {cid: asdict(h) for cid, h in camera_adapter_registry.health_snapshot().items()}, 'nvr_channels': nvr_manager.list_channels_redacted()}
+
+
+@app.get('/api/cameras/sources', tags=['Camera Admin'], dependencies=[Depends(require_gateway_proxy_secret)])
+async def list_camera_sources_admin():
+    return {'sources': camera_source_store.list_redacted()}
+
+@app.post('/api/cameras/sources/rtsp', tags=['Camera Admin'], dependencies=[Depends(require_gateway_proxy_secret)])
+async def register_rtsp_camera_admin(payload: dict):
+    rec = camera_source_store.register_rtsp_camera(
+        camera_id=payload['camera_id'],
+        rtsp_url=payload['rtsp_url'],
+        assigned_zone_id=payload['assigned_zone_id'],
+        source_type=payload.get('source_type', 'rtsp'),
+        enabled=bool(payload.get('enabled', True)),
+        nvr_id=payload.get('nvr_id'),
+        channel_id=payload.get('channel_id'),
+        profile_name=payload.get('profile_name'),
+    )
+    return {'source': {'id': rec.id, 'source_type': rec.source_type, 'assigned_zone_id': rec.assigned_zone_id, 'enabled': rec.enabled, 'redacted_endpoint': rec.redacted_endpoint}}
+
+@app.patch('/api/cameras/sources/{camera_id}/enabled', tags=['Camera Admin'], dependencies=[Depends(require_gateway_proxy_secret)])
+async def toggle_camera_enabled_admin(camera_id: str, payload: dict):
+    rec = camera_source_store.set_enabled(camera_id, bool(payload['enabled']))
+    return {'source': {'id': rec.id, 'enabled': rec.enabled}}
+
+@app.patch('/api/cameras/sources/{camera_id}/zone', tags=['Camera Admin'], dependencies=[Depends(require_gateway_proxy_secret)])
+async def assign_camera_zone_admin(camera_id: str, payload: dict):
+    rec = camera_source_store.assign_zone(camera_id, payload['assigned_zone_id'])
+    return {'source': {'id': rec.id, 'assigned_zone_id': rec.assigned_zone_id}}
+
+@app.delete('/api/cameras/sources/{camera_id}', tags=['Camera Admin'], dependencies=[Depends(require_gateway_proxy_secret)])
+async def delete_camera_source_admin(camera_id: str):
+    camera_source_store.delete_camera(camera_id)
+    return {'deleted': camera_id}
+
+
+@app.post('/api/cameras/onvif/discover', tags=['Camera Admin'], dependencies=[Depends(require_gateway_proxy_secret)])
+async def discover_onvif_camera_admin(payload: dict):
+    from camera.network_guard import resolve_and_validate_host
+    host = str(payload.get('host', ''))
+    port = int(payload.get('port', 80))
+    ips = resolve_and_validate_host(host, port)
+    return {'host': host, 'port': port, 'validated_ips': ips, 'status': 'validated'}
+
+@app.post('/api/cameras/nvr/channels', tags=['Camera Admin'], dependencies=[Depends(require_gateway_proxy_secret)])
+async def register_nvr_channels_admin(payload: dict):
+    from camera.nvr_manager import NvrChannelConfig
+    channels = payload.get('channels', [])
+    registered = []
+    for ch in channels:
+        cfg = NvrChannelConfig(
+            channel_id=ch['channel_id'],
+            camera_id=ch['camera_id'],
+            rtsp_url=ch['rtsp_url'],
+            assigned_zone=ch.get('assigned_zone_id'),
+            profile_name=ch.get('profile_name', 'sub'),
+        )
+        nvr_manager.register_channel(cfg)
+        rec = camera_source_store.register_rtsp_camera(
+            camera_id=cfg.camera_id,
+            rtsp_url=cfg.rtsp_url,
+            assigned_zone_id=cfg.assigned_zone or 'WORKSPACE_FLOOR',
+            source_type='nvr_channel',
+            nvr_id=payload.get('nvr_id', 'NVR-DEFAULT'),
+            channel_id=cfg.channel_id,
+            profile_name=cfg.profile_name,
+        )
+        registered.append({'id': rec.id, 'channel_id': rec.channel_id, 'redacted_endpoint': rec.redacted_endpoint})
+    return {'registered': registered}
+
+
+@app.get('/readyz', tags=['Diagnostics'])
+async def readiness_probe():
+    return {
+        'status': 'ready',
+        'push_mode': _is_push_mode(),
+        'adapters_registered': len(camera_adapter_registry.health_snapshot()),
+    }
+

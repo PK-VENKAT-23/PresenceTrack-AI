@@ -16,6 +16,7 @@ import {
   YAxis,
 } from "recharts";
 import type { PassiveTransit } from "@/lib/ambient";
+import { calculateEmployeeHistoricalAnalytics } from "@/lib/employee-analytics";
 import { downloadText } from "@/lib/download";
 import { cn } from "@/lib/utils";
 
@@ -124,6 +125,25 @@ export function PersonalReportSection({
   });
 
   const activeTransits = reportTransits ?? transits;
+
+  const presenceAnalytics = useMemo(() => {
+    const rawEvents = activeTransits
+      .filter((t) => {
+        const key = toIstDateKey(new Date(t.timestamp));
+        return key >= start && key <= end;
+      })
+      .map((t) => ({
+        employeeId: badgeId,
+        eventType: t.direction === "EXIT" ? "ZONE_EXIT" : "ZONE_ENTER",
+        zoneTo: t.zone_to,
+        zoneFrom: null,
+        cameraId: null,
+        timestamp: t.timestamp,
+      }));
+    return calculateEmployeeHistoricalAnalytics(rawEvents, badgeId, {
+      timezone: "Asia/Kolkata",
+    });
+  }, [activeTransits, badgeId, start, end]);
 
   const dailyRecords = useMemo(() => {
     const byDay = new Map<string, { timestamp: string; zone_to: string; direction: string }[]>();
@@ -400,6 +420,64 @@ export function PersonalReportSection({
           </div>
         </div>
       </div>
+
+      {presenceAnalytics.topZones.length > 0 && (
+        <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-sage">
+                Zone Utilization &amp; Presence Trends (Verified Evidence)
+              </h4>
+              <p className="text-[11px] text-sage/80">
+                Only verified intervals count as completed visits. Open and uncertain sessions are tracked separately.
+              </p>
+            </div>
+            <div className="flex gap-4 font-mono text-[11px]">
+              <span className="text-umbra">
+                Workspace Total: <strong>{presenceAnalytics.totalVerifiedWorkspaceMinutes}m</strong>
+              </span>
+              <span className="text-umbra">
+                Avg/Active Day: <strong>{presenceAnalytics.monthlyAverageWorkspaceMinutes}m</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-border bg-muted/40 text-sage">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Zone</th>
+                  <th className="px-3 py-2 font-medium">Verified</th>
+                  <th className="px-3 py-2 font-medium">Visits</th>
+                  <th className="px-3 py-2 font-medium">Avg Visit</th>
+                  <th className="px-3 py-2 font-medium">Longest</th>
+                  <th className="px-3 py-2 font-medium">Open / Uncertain</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {presenceAnalytics.topZones.map((z) => (
+                  <tr key={z.zone} className="hover:bg-muted/20">
+                    <td className="px-3 py-2 font-mono text-umbra">{z.zone}</td>
+                    <td className="px-3 py-2 font-mono text-emerald-700">
+                      {z.verifiedDurationMinutes}m
+                    </td>
+                    <td className="px-3 py-2 font-mono text-umbra">{z.completedVisits}</td>
+                    <td className="px-3 py-2 font-mono text-sage">
+                      {z.averageVisitMinutes !== null ? `${z.averageVisitMinutes}m` : "—"}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-sage">
+                      {z.longestVerifiedVisitMinutes > 0 ? `${z.longestVerifiedVisitMinutes}m` : "—"}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-sage">
+                      {z.openVisits} / {z.uncertainVisits}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-border bg-card">
         <table className="w-full text-left text-xs">

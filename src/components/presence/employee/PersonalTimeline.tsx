@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { PassiveTransit } from "@/lib/ambient";
 import { calculateZonePresence } from "@/lib/zone-presence";
+import { deriveDailyAttendanceFromPresence } from "@/lib/presence-attendance";
 import { cn } from "@/lib/utils";
 
 interface PersonalTimelineProps {
@@ -271,6 +272,11 @@ export function PersonalTimeline({ transits, oshCompliant }: PersonalTimelinePro
         const presence = calculateZonePresence(events, { timezone: "Asia/Kolkata" });
         const summary = presence.dailySummaries[0];
         if (!summary || summary.zones.length === 0) return null;
+        const derived = deriveDailyAttendanceFromPresence({
+          employeeId: "self",
+          date: selectedDate,
+          events,
+        });
         return (
           <div className="rounded-lg border border-border bg-card/60 p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-sage">
@@ -278,6 +284,15 @@ export function PersonalTimeline({ transits, oshCompliant }: PersonalTimelinePro
               <span className="font-mono">
                 First: {summary.firstObserved ? formatIstTime(summary.firstObserved) : "—"} · Last:{" "}
                 {summary.lastObserved ? formatIstTime(summary.lastObserved) : "—"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded bg-background/60 px-2.5 py-1.5 font-mono text-[11px] border border-border/40">
+              <span>
+                Derived Attendance: <strong className="text-umbra">{derived.evaluation.classification}</strong>{" "}
+                <span className="text-sage">({derived.evidenceStatus.replace(/_/g, " ")})</span>
+              </span>
+              <span className="text-sage">
+                Verified Work: {derived.evaluation.workingMinutes}m · Late: {derived.evaluation.lateMinutes}m · Early: {derived.evaluation.earlyDepartureMinutes}m
               </span>
             </div>
             <div className="overflow-x-auto">

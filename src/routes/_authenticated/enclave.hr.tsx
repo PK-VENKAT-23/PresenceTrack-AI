@@ -184,6 +184,9 @@ function HrEnclave() {
         commonCount={commonCount}
         enrolled={people.length}
         peakIngress={peak}
+        departmentByEmployee={Object.fromEntries(
+          people.map((p) => [p.id, p.department?.trim() || "UNASSIGNED"]),
+        )}
         evidenceTransits={hrEvidenceRows.map((t, idx) => ({
           eventId: `${t.user_id}-${t.timestamp}-${idx}`,
           employeeId: t.user_id,

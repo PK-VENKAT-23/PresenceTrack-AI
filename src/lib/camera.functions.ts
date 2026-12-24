@@ -379,3 +379,263 @@ export const rebootCameraStream = createServerFn({ method: "POST" })
       };
     }
   });
+
+async function requireSuperAdmin(supabase: SupabaseClient<Database>, userId: string) {
+  const { data: isSuperAdmin, error } = await supabase.rpc("has_role", {
+    _user_id: userId,
+    _role: "super_admin",
+  });
+  if (error || !isSuperAdmin) {
+    throw new Error("Unauthorized: super_admin role required");
+  }
+}
+
+async function writeCameraAuditLog(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  action: string,
+  cameraId: string,
+  metadata: Record<string, string | boolean | null>,
+) {
+  const { error } = await supabase.from("admin_audit_logs").insert({
+    actor_id: userId,
+    action,
+    target_type: "camera_source",
+    target_id: cameraId,
+    metadata,
+  } as never);
+  if (error) {
+    throw new Error(`Audit log failure: ${error.message}`);
+  }
+}
+
+export const listExternalCameraSources = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { supabase } = context;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Unauthorized");
+    await requireSecurityOrAdmin(supabase, user.id);
+    const gatewayUrl = process.env["VISION_GATEWAY_URL"] || "http://localhost:8001";
+    const secret = process.env["GATEWAY_PROXY_SECRET"] ?? "";
+    const [sourcesRes, healthRes] = await Promise.all([
+      fetch(`${gatewayUrl}/api/cameras/sources`, {
+        headers: secret ? { "x-gateway-secret": secret } : {},
+      }),
+      fetch(`${gatewayUrl}/api/cameras/adapters/health`, {
+        headers: secret ? { "x-gateway-secret": secret } : {},
+      }),
+    ]);
+    const sourcesJson = sourcesRes.ok ? await sourcesRes.json() : { sources: [] };
+    const healthJson = healthRes.ok ? await healthRes.json() : { adapters: {}, nvr_channels: [] };
+    return {
+      sources: (sourcesJson.sources ?? []) as Array<{
+        id: string;
+        source_type: string;
+        assigned_zone_id: string;
+        enabled: boolean;
+        redacted_endpoint: string | null;
+      }>,
+      adapters: (healthJson.adapters ?? {}) as Record<
+        string,
+        { connected: boolean; is_stale: boolean; consecutive_failures: number; last_error: string | null }
+      >,
+      nvrChannels: (healthJson.nvr_channels ?? []) as Array<{
+        nvr_id: string;
+        channel_id: string;
+        camera_id: string;
+        assigned_zone: string | null;
+        redacted_url: string;
+      }>,
+    };
+  });
+
+export const registerExternalCameraSource = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(
+    (d: {
+      cameraId: string;
+      sourceType: "rtsp" | "onvif_rtsp" | "nvr_channel";
+      assignedZoneId: string;
+      rtspUrl: string;
+    }) => d,
+  )
+  .handler(async ({ context, data }) => {
+    const { supabase } = context;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Unauthorized");
+    await requireSuperAdmin(supabase, user.id);
+    const gatewayUrl = process.env["VISION_GATEWAY_URL"] || "http://localhost:8001";
+    const secret = process.env["GATEWAY_PROXY_SECRET"] ?? "";
+    const resp = await fetch(`${gatewayUrl}/api/cameras/sources/rtsp`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(secret ? { "x-gateway-secret": secret } : {}),
+      },
+      body: JSON.stringify({
+        camera_id: data.cameraId,
+        source_type: data.sourceType,
+        assigned_zone_id: data.assignedZoneId,
+        rtsp_url: data.rtspUrl,
+      }),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new Error(`Gateway HTTP ${resp.status}: ${detail}`);
+    }
+    const json = await resp.json();
+    await writeCameraAuditLog(supabase, user.id, "CAMERA_SOURCE_REGISTERED", data.cameraId, {
+      source_type: data.sourceType,
+      assigned_zone_id: data.assignedZoneId,
+      redacted_endpoint: json.source?.redacted_endpoint ?? null,
+    });
+    return json.source as {
+      id: string;
+      source_type: string;
+      assigned_zone_id: string;
+      enabled: boolean;
+      redacted_endpoint: string | null;
+    };
+  });
+
+export const toggleExternalCameraEnabled = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: { cameraId: string; enabled: boolean }) => d)
+  .handler(async ({ context, data }) => {
+    const { supabase } = context;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Unauthorized");
+    await requireSuperAdmin(supabase, user.id);
+    const gatewayUrl = process.env["VISION_GATEWAY_URL"] || "http://localhost:8001";
+    const secret = process.env["GATEWAY_PROXY_SECRET"] ?? "";
+    const resp = await fetch(`${gatewayUrl}/api/cameras/sources/${encodeURIComponent(data.cameraId)}/enabled`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        ...(secret ? { "x-gateway-secret": secret } : {}),
+      },
+      body: JSON.stringify({ enabled: data.enabled }),
+    });
+    if (!resp.ok) throw new Error(`Gateway HTTP ${resp.status}`);
+    await writeCameraAuditLog(supabase, user.id, "CAMERA_SOURCE_TOGGLED", data.cameraId, {
+      enabled: data.enabled,
+    });
+    return (await resp.json()) as { source: { id: string; enabled: boolean } };
+  });
+
+export const deleteExternalCameraSource = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: { cameraId: string }) => d)
+  .handler(async ({ context, data }) => {
+    const { supabase } = context;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Unauthorized");
+    await requireSuperAdmin(supabase, user.id);
+    const gatewayUrl = process.env["VISION_GATEWAY_URL"] || "http://localhost:8001";
+    const secret = process.env["GATEWAY_PROXY_SECRET"] ?? "";
+    const resp = await fetch(`${gatewayUrl}/api/cameras/sources/${encodeURIComponent(data.cameraId)}`, {
+      method: "DELETE",
+      headers: secret ? { "x-gateway-secret": secret } : {},
+    });
+    if (!resp.ok) throw new Error(`Gateway HTTP ${resp.status}`);
+    await writeCameraAuditLog(supabase, user.id, "CAMERA_SOURCE_DELETED", data.cameraId, {});
+    return (await resp.json()) as { deleted: string };
+  });
+
+export const assignExternalCameraZone = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: { cameraId: string; assignedZoneId: string }) => d)
+  .handler(async ({ context, data }) => {
+    const { supabase } = context;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Unauthorized");
+    await requireSuperAdmin(supabase, user.id);
+    const gatewayUrl = process.env["VISION_GATEWAY_URL"] || "http://localhost:8001";
+    const secret = process.env["GATEWAY_PROXY_SECRET"] ?? "";
+    const resp = await fetch(`${gatewayUrl}/api/cameras/sources/${encodeURIComponent(data.cameraId)}/zone`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        ...(secret ? { "x-gateway-secret": secret } : {}),
+      },
+      body: JSON.stringify({ assigned_zone_id: data.assignedZoneId }),
+    });
+    if (!resp.ok) throw new Error(`Gateway HTTP ${resp.status}`);
+    await writeCameraAuditLog(supabase, user.id, "CAMERA_ZONE_REASSIGNED", data.cameraId, {
+      assigned_zone_id: data.assignedZoneId,
+    });
+    return (await resp.json()) as { source: { id: string; assigned_zone_id: string } };
+  });
+
+export const discoverOnvifDevice = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((d: { host: string; port?: number }) => d)
+  .handler(async ({ context, data }) => {
+    const { supabase } = context;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Unauthorized");
+    await requireSuperAdmin(supabase, user.id);
+    const gatewayUrl = process.env["VISION_GATEWAY_URL"] || "http://localhost:8001";
+    const secret = process.env["GATEWAY_PROXY_SECRET"] ?? "";
+    const resp = await fetch(`${gatewayUrl}/api/cameras/onvif/discover`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(secret ? { "x-gateway-secret": secret } : {}),
+      },
+      body: JSON.stringify({ host: data.host, port: data.port ?? 80 }),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new Error(`Gateway HTTP ${resp.status}: ${detail}`);
+    }
+    await writeCameraAuditLog(supabase, user.id, "ONVIF_DEVICE_DISCOVERED", data.host, {
+      port: String(data.port ?? 80),
+    });
+    return (await resp.json()) as { host: string; port: number; validated_ips: string[]; status: string };
+  });
+
+export const registerNvrChannels = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(
+    (d: {
+      nvrId: string;
+      channels: Array<{ channelId: string; cameraId: string; rtspUrl: string; assignedZoneId: string }>;
+    }) => d,
+  )
+  .handler(async ({ context, data }) => {
+    const { supabase } = context;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error("Unauthorized");
+    await requireSuperAdmin(supabase, user.id);
+    const gatewayUrl = process.env["VISION_GATEWAY_URL"] || "http://localhost:8001";
+    const secret = process.env["GATEWAY_PROXY_SECRET"] ?? "";
+    const resp = await fetch(`${gatewayUrl}/api/cameras/nvr/channels`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(secret ? { "x-gateway-secret": secret } : {}),
+      },
+      body: JSON.stringify({
+        nvr_id: data.nvrId,
+        channels: data.channels.map((c) => ({
+          channel_id: c.channelId,
+          camera_id: c.cameraId,
+          rtsp_url: c.rtspUrl,
+          assigned_zone_id: c.assignedZoneId,
+        })),
+      }),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new Error(`Gateway HTTP ${resp.status}: ${detail}`);
+    }
+    const json = await resp.json();
+    await writeCameraAuditLog(supabase, user.id, "NVR_CHANNELS_REGISTERED", data.nvrId, {
+      channel_count: String(data.channels.length),
+    });
+    return json as {
+      registered: Array<{ id: string; channel_id: string; redacted_endpoint: string | null }>;
+    };
+  });
